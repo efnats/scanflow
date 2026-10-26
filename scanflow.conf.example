@@ -45,6 +45,14 @@ api_key = sk-...
 single_dir = /scans/user1/single
 multi_dir = /scans/user1/multi
 output_dir = /scans/user1/output
+# Optional: move each finished PDF (after OCR and rename) into this directory,
+# e.g. a folder that rclone or Insync syncs to Google Drive. output_dir is then
+# only a working directory. Without it, finished PDFs stay in output_dir.
+# publish_dir = /mnt/gdrive/Documents/inbox
+# Where the file is copied to before it is renamed into publish_dir (default:
+# hidden in publish_dir). Use a directory on the same filesystem but outside the
+# synced folder, so a sync tool never picks up a half-written file.
+# publish_tmp_dir = /mnt/gdrive/.scanflow-tmp
 
 # [watch:user2]
 # single_dir = /scans/user2/single

@@ -63,6 +63,8 @@ def get_watch_sections(config):
             single_dir = config.get(section, "single_dir", fallback=None)
             multi_dir = config.get(section, "multi_dir", fallback=None)
             output_dir = config.get(section, "output_dir", fallback=None)
+            publish_dir = config.get(section, "publish_dir", fallback=None)
+            publish_tmp_dir = config.get(section, "publish_tmp_dir", fallback=None)
             if not all([single_dir, output_dir]):
                 print(f"Warning: Incomplete watch config [{section}], skipping", file=sys.stderr)
                 continue
@@ -71,6 +73,8 @@ def get_watch_sections(config):
                 "single_dir": single_dir.rstrip("/"),
                 "multi_dir": multi_dir.rstrip("/") if multi_dir else None,
                 "output_dir": output_dir.rstrip("/"),
+                "publish_dir": publish_dir.rstrip("/") if publish_dir else None,
+                "publish_tmp_dir": publish_tmp_dir.rstrip("/") if publish_tmp_dir else None,
             })
     return watches
 

@@ -88,6 +88,8 @@ priority = 20
 single_dir = /scans/user1/single
 multi_dir = /scans/user1/multi
 output_dir = /scans/user1/output
+# publish_dir = /mnt/gdrive/Documents/inbox     # optional, see "Publishing to a synced folder"
+# publish_tmp_dir = /mnt/gdrive/.scanflow-tmp
 ```
 
 Config file is searched in order:
@@ -199,12 +201,20 @@ Options:
 1. PDF arrives in `single_dir`
 2. OCR is applied, output saved as `YYYYMMDD-HHMMSS.pdf` in `output_dir`
 3. If AI rename is enabled, the file is renamed based on its content
+4. If `publish_dir` is set, the finished file is moved there
 
 **Duplex:**
 1. Two PDFs arrive in `multi_dir` (odd pages first, then even pages in reverse order)
 2. Even pages are reversed, then interleaved with odd pages
 3. OCR is applied to the combined document
 4. If AI rename is enabled, the file is renamed based on its content
+5. If `publish_dir` is set, the finished file is moved there
+
+### Publishing to a synced folder
+
+With `publish_dir` set in a `[watch:name]` section, every finished PDF is moved from `output_dir` into `publish_dir`, for example a folder that rclone, rclone bisync or Insync keeps in sync with Google Drive. Scans are then available on all your devices right away, while OCR and renaming still happen in `output_dir`.
+
+The file never appears half-written: it is copied to a temporary name in `publish_tmp_dir` (default: a hidden file in `publish_dir`) and then renamed into place in one step. For that to be atomic, `publish_tmp_dir` must be on the same filesystem as `publish_dir`; put it outside the synced folder so the sync tool does not see the temporary file either. If a file with the same name exists, `-2`, `-3`, … is appended. If publishing fails, the PDF stays in `output_dir` and the error is logged. A missing `publish_dir` is reported at start-up and the watcher keeps its files in `output_dir`.
 
 ### OCR on demand
 

@@ -2,6 +2,7 @@
 
 import glob
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -10,7 +11,7 @@ import time
 from config import load_config, get_watch_sections, check_dependencies, has_rename_config
 from modules.ocr import ocr_file
 from modules.multipage import reverse_pdf, interleave_pdfs
-from modules.rename import rename_pdf
+from modules.rename import rename_pdf, resolve_target
 
 MULTI_TIMEOUT = 300  # 5 minutes
 
@@ -36,12 +37,39 @@ def log_ok(msg, name="scanflow"):
 
 # --- Processing ---
 
+def publish(pdf_path, publish, watcher_name):
+    """Move a finished PDF into publish["dir"], so that it only ever appears there complete.
+
+    The file is first copied to a temporary name (in publish["tmp_dir"], default: hidden in
+    the target dir) and then renamed into place. Put tmp_dir on the same filesystem as the
+    target but outside any synced folder, so a sync tool never picks up a partial file.
+    On failure the PDF stays where it was.
+    """
+    target_dir = publish["dir"]
+    tmp_dir = publish.get("tmp_dir") or target_dir
+    name = os.path.basename(pdf_path)
+    tmp = os.path.join(tmp_dir, f".{name}.scanflow-tmp")
+    try:
+        os.makedirs(tmp_dir, exist_ok=True)
+        shutil.copy2(pdf_path, tmp)
+        target = resolve_target(target_dir, os.path.splitext(name)[0])
+        os.replace(tmp, target)
+    except Exception as e:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        log_err(f"Publish failed, file kept at {pdf_path}: {e}", watcher_name)
+        return pdf_path
+    os.remove(pdf_path)
+    log_ok(f"Published -> {target}", watcher_name)
+    return target
+
+
 def timestamp():
     """Generate a YYYYMMDD-HHMMSS timestamp."""
     return time.strftime("%Y%m%d-%H%M%S")
 
 
-def process_single(incoming_file, output_dir, config, do_rename, watcher_name):
+def process_single(incoming_file, output_dir, config, do_rename, watcher_name, publish_to=None):
     """Process a single-page PDF: OCR, optional rename, cleanup."""
     ts = timestamp()
     output_file = os.path.join(output_dir, f"{ts}.pdf")
@@ -61,9 +89,13 @@ def process_single(incoming_file, output_dir, config, do_rename, watcher_name):
         result = rename_pdf(output_file, config)
         if result and result != output_file:
             log_ok(f"Renamed -> {os.path.basename(result)}", watcher_name)
+            output_file = result
+
+    if publish_to:
+        publish(output_file, publish_to, watcher_name)
 
 
-def process_multi(odd_file, even_file, output_dir, config, do_rename, watcher_name):
+def process_multi(odd_file, even_file, output_dir, config, do_rename, watcher_name, publish_to=None):
     """Process a pair of PDFs: reverse even pages, interleave, OCR, optional rename."""
     ts = timestamp()
     reversed_file = f"/tmp/scanflow_reversed_{ts}.pdf"
@@ -98,6 +130,10 @@ def process_multi(odd_file, even_file, output_dir, config, do_rename, watcher_na
         result = rename_pdf(output_file, config)
         if result and result != output_file:
             log_ok(f"Renamed -> {os.path.basename(result)}", watcher_name)
+            output_file = result
+
+    if publish_to:
+        publish(output_file, publish_to, watcher_name)
 
 
 # --- Watchers ---
@@ -115,7 +151,7 @@ def validate_dirs(watch, steps):
     return missing
 
 
-def watch_single(watch_dir, output_dir, config, do_rename, watcher_name):
+def watch_single(watch_dir, output_dir, config, do_rename, watcher_name, publish_to=None):
     """Watch a directory for single-page PDFs using inotifywait."""
     log(f"Watching: {watch_dir}", watcher_name)
     proc = subprocess.Popen(
@@ -131,20 +167,20 @@ def watch_single(watch_dir, output_dir, config, do_rename, watcher_name):
         time.sleep(1)
         filepath = os.path.join(watch_dir, filename)
         if os.path.exists(filepath):
-            process_single(filepath, output_dir, config, do_rename, watcher_name)
+            process_single(filepath, output_dir, config, do_rename, watcher_name, publish_to)
     stderr = proc.stderr.read()
     raise RuntimeError(f"inotifywait exited: {stderr.strip()}")
 
 
-def try_process_multi(watch_dir, output_dir, config, do_rename, lock, watcher_name):
+def try_process_multi(watch_dir, output_dir, config, do_rename, lock, watcher_name, publish_to=None):
     """Try to pair and process PDFs from multi dir (thread-safe)."""
     with lock:
         pdfs = sorted(glob.glob(os.path.join(watch_dir, "*.pdf")), key=os.path.getmtime)
         if len(pdfs) >= 2 and os.path.exists(pdfs[0]) and os.path.exists(pdfs[1]):
-            process_multi(pdfs[0], pdfs[1], output_dir, config, do_rename, watcher_name)
+            process_multi(pdfs[0], pdfs[1], output_dir, config, do_rename, watcher_name, publish_to)
 
 
-def watch_multi(watch_dir, output_dir, config, do_rename, lock, watcher_name):
+def watch_multi(watch_dir, output_dir, config, do_rename, lock, watcher_name, publish_to=None):
     """Watch a directory for multi-page PDF pairs using inotifywait."""
     log(f"Watching: {watch_dir}", watcher_name)
     proc = subprocess.Popen(
@@ -158,7 +194,7 @@ def watch_multi(watch_dir, output_dir, config, do_rename, lock, watcher_name):
         if not filename.lower().endswith(".pdf"):
             continue
         time.sleep(1)
-        try_process_multi(watch_dir, output_dir, config, do_rename, lock, watcher_name)
+        try_process_multi(watch_dir, output_dir, config, do_rename, lock, watcher_name, publish_to)
     stderr = proc.stderr.read()
     raise RuntimeError(f"inotifywait exited: {stderr.strip()}")
 
@@ -195,10 +231,18 @@ def start_watchers(watches, config, steps):
         if do_multipage:
             log(f"[{name}] multi={w['multi_dir']}")
         log(f"[{name}] output={w['output_dir']}")
+        publish_to = None
+        if w.get("publish_dir"):
+            if not os.path.isdir(w["publish_dir"]):
+                log_err(f"[{name}] publish_dir not found: {w['publish_dir']}, files stay in output_dir")
+            else:
+                publish_to = {"dir": w["publish_dir"], "tmp_dir": w.get("publish_tmp_dir")}
+                log(f"[{name}] publish={w['publish_dir']}"
+                    + (f" (via {w['publish_tmp_dir']})" if w.get("publish_tmp_dir") else ""))
 
         t1 = threading.Thread(
             target=watch_single,
-            args=(w["single_dir"], w["output_dir"], config, do_rename, f"{name}/single"),
+            args=(w["single_dir"], w["output_dir"], config, do_rename, f"{name}/single", publish_to),
             name=f"{name}-single",
             daemon=True,
         )
@@ -209,7 +253,7 @@ def start_watchers(watches, config, steps):
             lock = threading.Lock()
             t2 = threading.Thread(
                 target=watch_multi,
-                args=(w["multi_dir"], w["output_dir"], config, do_rename, lock, f"{name}/multi"),
+                args=(w["multi_dir"], w["output_dir"], config, do_rename, lock, f"{name}/multi", publish_to),
                 name=f"{name}-multi",
                 daemon=True,
             )
