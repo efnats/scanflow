@@ -88,8 +88,7 @@ priority = 20
 single_dir = /scans/user1/single
 multi_dir = /scans/user1/multi
 output_dir = /scans/user1/output
-# publish_dir = /mnt/gdrive/Documents/inbox     # optional, see "Publishing to a synced folder"
-# publish_tmp_dir = /mnt/gdrive/.scanflow-tmp
+# temp_dir = /scans/user1/temp     # optional work dir, see "Output and work directory"
 ```
 
 Config file is searched in order:
@@ -199,22 +198,22 @@ Options:
 
 **Single-page:**
 1. PDF arrives in `single_dir`
-2. OCR is applied, output saved as `YYYYMMDD-HHMMSS.pdf` in `output_dir`
+2. OCR is applied in the work directory, output saved as `YYYYMMDD-HHMMSS.pdf`
 3. If AI rename is enabled, the file is renamed based on its content
-4. If `publish_dir` is set, the finished file is moved there
+4. The finished file is moved to `output_dir`
 
 **Duplex:**
 1. Two PDFs arrive in `multi_dir` (odd pages first, then even pages in reverse order)
 2. Even pages are reversed, then interleaved with odd pages
-3. OCR is applied to the combined document
+3. OCR is applied to the combined document in the work directory
 4. If AI rename is enabled, the file is renamed based on its content
-5. If `publish_dir` is set, the finished file is moved there
+5. The finished file is moved to `output_dir`
 
-### Publishing to a synced folder
+### Output and work directory
 
-With `publish_dir` set in a `[watch:name]` section, every finished PDF is moved from `output_dir` into `publish_dir`, for example a folder that rclone, rclone bisync or Insync keeps in sync with Google Drive. Scans are then available on all your devices right away, while OCR and renaming still happen in `output_dir`.
+`output_dir` is where finished PDFs end up, and it can be a folder that rclone, rclone bisync or Insync keeps in sync with Google Drive: scans are then on all your devices right away. OCR and renaming happen in a separate work directory, `temp_dir` if set, otherwise a hidden `.scanflow-work` folder inside `single_dir` (subfolders are not watched). Only the finished file is moved to `output_dir`, so a half-written file or the temporary `YYYYMMDD-HHMMSS.pdf` name never shows up there.
 
-The file never appears half-written: it is copied to a temporary name in `publish_tmp_dir` (default: a hidden file in `publish_dir`) and then renamed into place in one step. For that to be atomic, `publish_tmp_dir` must be on the same filesystem as `publish_dir`; put it outside the synced folder so the sync tool does not see the temporary file either. If a file with the same name exists, `-2`, `-3`, … is appended. If publishing fails, the PDF stays in `output_dir` and the error is logged. A missing `publish_dir` is reported at start-up and the watcher keeps its files in `output_dir`.
+If the work directory is on the same filesystem as `output_dir`, the move is a single rename. Otherwise the file is copied to a hidden temporary name in `output_dir` and renamed into place. A name clash gets `-2`, `-3`, … appended. If the move fails, the PDF stays in the work directory and the error is logged.
 
 ### OCR on demand
 
