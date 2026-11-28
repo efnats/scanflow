@@ -52,7 +52,7 @@ cp scanflow.conf.example /etc/scanflow.conf
 [general]
 # provider: claude, openai, or ollama
 provider = claude
-# model = claude-sonnet-4-20250514
+# model = claude-opus-5-5        # default; claude-haiku-5-5 is the cheap choice for bulk renaming
 
 [claude]
 api_key = sk-ant-...

@@ -2,7 +2,7 @@
 # AI provider: claude, openai, or ollama
 provider = claude
 # model (optional for claude/openai, required for ollama)
-# model = claude-sonnet-4-20250514
+# model = claude-opus-5-5        # default; claude-haiku-5-5 is the cheap choice for bulk renaming
 # model = gpt-4o
 # ollama_mode: idle (prefer idle servers) or priority (strict priority order)
 # ollama_mode = idle

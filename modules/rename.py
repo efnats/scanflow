@@ -3,6 +3,7 @@
 import os
 import re
 import sys
+import time
 
 import fitz  # pymupdf
 
@@ -14,12 +15,18 @@ PROMPT_TEMPLATE = (
     "Analysiere den folgenden Text aus einem PDF-Dokument. "
     "Antworte mit genau 2 Zeilen:\n"
     "Zeile 1: Dateiname im Format YYYYMMDD-KurzBeschreibung "
-    "(ohne .pdf). Das Datum soll das Dokumentdatum sein (nicht heute). "
+    "(ohne .pdf). Das Datum ist das Datum, an dem das Dokument ausgestellt wurde "
+    "(Briefdatum, Rechnungsdatum, Datum des Befunds). Termine, Fristen, Zahlungsziele, "
+    "Geburtsdaten und Leistungszeitraeume sind NICHT das Dokumentdatum. "
+    "Heute ist der {today}; das Dokumentdatum liegt nie in der Zukunft. "
     "Falls kein Datum erkennbar ist, verwende 00000000 als Datum. "
     "Falls der Inhalt nicht erkennbar oder unlesbar ist, antworte nur mit dem Datum "
     "(z.B. 00000000 oder das erkannte Datum). "
-    "Die Beschreibung soll kurz und in CamelCase sein, z.B. "
-    "20260301-DrHaderRechnung oder 20250115-FinanzamtBescheid.\n"
+    "Die Beschreibung soll kurz und in CamelCase sein: Absender, dann Art des Dokuments, z.B. "
+    "20260301-DrHaderRechnung oder 20250115-FinanzamtBescheid. Nur Buchstaben und Ziffern, "
+    "Umlaute als ae/oe/ue, ss statt Eszett. "
+    "Der Text stammt aus einer Texterkennung und kann Fehler enthalten: schreibe Namen und "
+    "Woerter so, wie sie richtig lauten (z.B. Antrag statt Antraq).\n"
     "Zeile 2: 3-5 Schlagwoerter (kommagetrennt, kleingeschrieben), die den Inhalt "
     "kategorisieren, z.B. gesundheit, rechnung, orthopaedie, arzt"
     "\n\n---\n\n{text}"
@@ -32,7 +39,7 @@ def analyze_pdf(pdf_path, config):
     Returns (suggested_name, keywords_string). Keywords may be empty.
     """
     text, _ = extract_text(pdf_path)
-    response = ask_ai(PROMPT_TEMPLATE.format(text=text), config)
+    response = ask_ai(PROMPT_TEMPLATE.format(text=text, today=time.strftime("%d.%m.%Y")), config)
     lines = response.strip().splitlines()
     suggested_name = lines[0].strip()
     keywords = lines[1].strip() if len(lines) > 1 else ""

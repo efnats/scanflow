@@ -8,7 +8,7 @@ import requests
 
 
 DEFAULT_MODELS = {
-    "claude": "claude-sonnet-4-6",
+    "claude": "claude-opus-5-5",
     "openai": "gpt-4o",
     "ollama": None,
 }
@@ -70,6 +70,11 @@ def ask_ai(prompt, config):
         raise ValueError(f"Unknown provider '{provider}'")
 
 
+# Models that reject output_config.effort, and models that accept server-side fallbacks
+_NO_EFFORT_MODELS = ("claude-haiku-4-5", "claude-sonnet-4-5", "claude-3")
+_FALLBACK_MODELS = ("claude-opus-5", "claude-sonnet-5-5", "claude-fable-5-1", "claude-fable-5-2")
+
+
 def _call_claude(prompt, config):
     """Send prompt to Claude API."""
     api_key = get_api_key("claude", config)
@@ -77,25 +82,44 @@ def _call_claude(prompt, config):
     if config.has_option("general", "model"):
         model = config.get("general", "model")
 
+    headers = {
+        "x-api-key": api_key,
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+    }
+    body = {
+        "model": model,
+        # Thinking counts towards max_tokens on current models; leave room so the answer is not cut off
+        "max_tokens": 16000,
+        "messages": [
+            {"role": "user", "content": prompt}
+        ],
+    }
+    # A filename needs little reasoning: keep effort low where the model supports the setting
+    if not model.startswith(_NO_EFFORT_MODELS):
+        body["output_config"] = {"effort": "low"}
+    # If a safety classifier declines, let the API retry on its default fallback model
+    if model.startswith(_FALLBACK_MODELS):
+        headers["anthropic-beta"] = "server-side-fallback-2026-07-01"
+        body["fallbacks"] = "default"
+
     resp = api_request_with_retry(
         requests.post,
         "https://api.anthropic.com/v1/messages",
-        headers={
-            "x-api-key": api_key,
-            "anthropic-version": "2023-06-01",
-            "content-type": "application/json",
-        },
-        json={
-            "model": model,
-            "max_tokens": 1024,
-            "messages": [
-                {"role": "user", "content": prompt}
-            ],
-        },
-        timeout=30,
+        headers=headers,
+        json=body,
+        timeout=180,
     )
     data = resp.json()
-    return data["content"][0]["text"].strip()
+    if data.get("stop_reason") == "refusal":
+        category = (data.get("stop_details") or {}).get("category")
+        raise ValueError(f"Claude declined the request (category: {category})")
+    # Current models think before answering: the reply can start with thinking blocks,
+    # so collect the text blocks instead of reading content[0].
+    text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text").strip()
+    if not text:
+        raise ValueError(f"Claude returned no text (stop_reason: {data.get('stop_reason')})")
+    return text
 
 
 def _call_openai(prompt, config):
