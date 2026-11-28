@@ -12,7 +12,7 @@ C_RED = "\033[31m"
 C_RESET = "\033[0m"
 
 
-# Never descend into scanflow's own holding folders (avoids _skipped/_skipped/_failed nesting)
+# Never descend into scanflow's own holding folders (_skipped is left over from the removed sort command)
 ALWAYS_EXCLUDE = {"_failed", "_skipped", "failed", ".work", ".scanflow-work"}
 
 

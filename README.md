@@ -1,6 +1,6 @@
 # scanflow
 
-Modular PDF processing toolkit for scanned documents. Watches directories for incoming PDFs, applies OCR, handles duplex scanning (odd/even page interleaving), and optionally renames or sorts files based on AI content analysis.
+Modular PDF processing toolkit for scanned documents. Watches directories for incoming PDFs, applies OCR, handles duplex scanning (odd/even page interleaving), and optionally renames files based on AI content analysis.
 
 ## Features
 
@@ -8,7 +8,6 @@ Modular PDF processing toolkit for scanned documents. Watches directories for in
 - **OCR on demand** - bulk-add text layers to existing PDF archives
 - **Duplex scanning** - reverses even pages and interleaves with odd pages into a single document
 - **AI rename** - generates descriptive filenames (e.g. `20260301-DrHaderRechnung.pdf`) using Claude, OpenAI, or Ollama
-- **AI sort** - suggests and moves PDFs into matching directories in a folder tree
 - **Multi-provider** - supports Claude, OpenAI, and Ollama (local); multiple Ollama instances with smart load balancing
 - **Directory watcher** - monitors directories via `inotifywait`, processes files automatically as they arrive
 - **Multi-user** - supports multiple independent directory sets in a single config
@@ -19,7 +18,6 @@ Modular PDF processing toolkit for scanned documents. Watches directories for in
 - `ocrmypdf`, `pdftk`, `inotify-tools`, `tesseract-ocr-deu`
 ```bash
 apt install ocrmypdf pdftk inotify-tools tesseract-ocr-deu python3-requests python3-fitz
-pip3 install simple-term-menu
 ```
 
 ## Project Structure
@@ -30,15 +28,13 @@ scanflow/
 ├── cli/
 │   ├── watch.py          # Subcommand: directory watcher daemon
 │   ├── ocr.py            # Subcommand: batch OCR for PDFs without text layer
-│   ├── rename.py         # Subcommand: AI-powered PDF renaming
-│   └── sort.py           # Subcommand: AI-powered PDF sorting into folders
+│   └── rename.py         # Subcommand: AI-powered PDF renaming
 ├── modules/
 │   ├── api.py            # AI API client (Claude / OpenAI / Ollama)
 │   ├── ocr.py            # OCR via ocrmypdf
 │   ├── text.py           # Shared text extraction with OCR-on-demand fallback
 │   ├── multipage.py      # Duplex page interleaving via pdftk
-│   ├── rename.py         # AI rename logic
-│   └── sort.py           # AI folder sorting logic
+│   └── rename.py         # AI rename logic
 ├── config.py             # Shared configuration loading
 ├── scanflow.conf.example
 └── requirements.txt
@@ -79,11 +75,6 @@ url = http://192.168.1.101:11434
 model = qwen3:14b
 priority = 20
 
-[sort]
-# Default source and target directories for 'scanflow sort'
-# source = /scans/output
-# target = /documents
-
 [watch:user1]
 input  = /scans/user1          # scanner writes to single/ and multi/ in here
 output = /scans/user1/output   # finished PDFs, e.g. a Google Drive synced folder
@@ -106,7 +97,6 @@ All functionality is accessible through a single entry point with subcommands:
 scanflow watch    - directory watcher daemon
 scanflow ocr      - batch OCR for PDFs without text layer
 scanflow rename   - AI-powered PDF renaming
-scanflow sort     - AI-powered PDF sorting into folders
 ```
 
 ### watch
@@ -168,30 +158,6 @@ Options:
 - `--tag-only` - only write AI keywords to PDF metadata, do not rename
 - `--config` - path to config file
 
-### sort
-
-Sort PDFs into a target directory tree based on AI content analysis. Automatically runs OCR if no text layer is found:
-
-```bash
-# Interactive sorting
-scanflow sort /inbox/ /archive/
-
-# Automatic mode
-scanflow sort -y /inbox/ /archive/
-
-# Dry run
-scanflow sort --dry-run /inbox/ /archive/
-
-# Recursive source
-scanflow sort -r /inbox/ /archive/
-```
-
-Options:
-- `-y, --yes` - skip confirmation, move automatically
-- `-r, --recursive` - search source subdirectories recursively
-- `--dry-run` - only show suggestions, do not move files
-- `--config` - path to config file
-
 ## How It Works
 
 ### Folders
@@ -238,11 +204,11 @@ scanflow never deletes a scan. Whatever cannot be processed is moved to `failed/
 
 If `.work/` is on the same filesystem as `output`, the final move is a single rename. Otherwise the file is copied to a hidden temporary name in `output` and renamed into place. A name clash gets `-2`, `-3`, … appended.
 
-The `rename` and `sort` commands never descend into `_failed/`, `_skipped/`, `failed/` or work folders when run recursively.
+The `rename` command never descends into `_failed/`, `_skipped/`, `failed/` or work folders when run recursively.
 
 ### OCR on demand
 
-The `rename` and `sort` commands automatically detect PDFs without a text layer and run OCR before processing. This means they work with any PDF - not just those that came through the watcher pipeline.
+The `rename` command automatically detects PDFs without a text layer and runs OCR before processing. This means it works with any PDF - not just those that came through the watcher pipeline.
 
 ### AI rename
 
@@ -251,13 +217,6 @@ The `rename` and `sort` commands automatically detect PDFs without a text layer 
 - Falls back to the original timestamp if no document date is found
 - Skips files where no meaningful name can be determined
 - Writes AI-generated keywords to PDF metadata
-- Handles API rate limits with exponential backoff
-
-### AI sort
-
-- Extracts text and metadata keywords from the PDF
-- For large folder trees (>200 folders), uses a two-step approach: keyword pre-filter or AI-based parent category selection, then exact folder matching
-- Interactive mode with hierarchical folder browser, refinement, and subfolder creation
 - Handles API rate limits with exponential backoff
 
 ## systemd Service

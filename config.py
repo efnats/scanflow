@@ -22,8 +22,6 @@ REQUIRED_MODULES = {
     "watch": {},
     "ocr": {"fitz": "pymupdf"},
     "rename": {"fitz": "pymupdf", "requests": "requests"},
-    "sort": {"fitz": "pymupdf", "requests": "requests",
-             "simple_term_menu": "simple-term-menu"},
 }
 
 

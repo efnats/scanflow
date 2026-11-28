@@ -31,15 +31,6 @@ api_key = sk-...
 # model = qwen3:14b
 # priority = 20
 
-[sort]
-# Default source and target directories for 'scanflow sort'
-# source = /scans/output
-# target = /documents
-# Number of direct folder suggestions (default: 5)
-# max_suggestions = 5
-# Number of parent category suggestions (default: 5)
-# max_parent_suggestions = 5
-
 # One [watch:name] section per user / scanner profile.
 # Only two settings are needed:
 #   input  = the folder your scanner writes to. scanflow expects two subfolders there:
