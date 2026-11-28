@@ -54,26 +54,68 @@ def load_config(config_path=None):
     return config
 
 
+# Default subfolder names inside a watch set's input folder
+WATCH_SUBDIRS = {"single": "single", "multi": "multi", "work": ".work", "failed": "failed"}
+
+
+def _sub(base, value):
+    """Resolve a subfolder setting: absolute paths are used as is, relative ones below base."""
+    value = value.rstrip("/")
+    return value if os.path.isabs(value) else os.path.join(base, value)
+
+
 def get_watch_sections(config):
-    """Extract watch directory configurations from [watch:*] sections."""
+    """Extract watch directory configurations from [watch:*] sections.
+
+    Current format (one input folder per user, everything else is derived from it):
+
+        [watch:name]
+        input  = /scans/user1        # contains single/ and multi/ written by the scanner
+        output = /drive/inbox        # finished, renamed PDFs end up here
+        # optional overrides, relative to input or absolute:
+        # single = single
+        # multi  = multi
+        # work   = .work
+        # failed = failed
+
+    The older keys single_dir, multi_dir, output_dir and temp_dir are still accepted.
+    """
     watches = []
     for section in config.sections():
-        if section.startswith("watch:"):
-            name = section.split(":", 1)[1]
-            single_dir = config.get(section, "single_dir", fallback=None)
-            multi_dir = config.get(section, "multi_dir", fallback=None)
-            output_dir = config.get(section, "output_dir", fallback=None)
-            temp_dir = config.get(section, "temp_dir", fallback=None)
-            if not all([single_dir, output_dir]):
-                print(f"Warning: Incomplete watch config [{section}], skipping", file=sys.stderr)
-                continue
-            watches.append({
-                "name": name,
-                "single_dir": single_dir.rstrip("/"),
-                "multi_dir": multi_dir.rstrip("/") if multi_dir else None,
-                "output_dir": output_dir.rstrip("/"),
-                "temp_dir": temp_dir.rstrip("/") if temp_dir else None,
-            })
+        if not section.startswith("watch:"):
+            continue
+        name = section.split(":", 1)[1]
+        get = lambda key: (config.get(section, key, fallback="") or "").strip() or None
+        output = get("output") or get("output_dir")
+        base = get("input")
+        if base:
+            base = base.rstrip("/")
+            single = _sub(base, get("single") or WATCH_SUBDIRS["single"])
+            multi = _sub(base, get("multi") or WATCH_SUBDIRS["multi"])
+            work = _sub(base, get("work") or WATCH_SUBDIRS["work"])
+            failed = _sub(base, get("failed") or WATCH_SUBDIRS["failed"])
+        elif get("single_dir"):
+            # Legacy format: absolute paths per folder
+            single = get("single_dir").rstrip("/")
+            base = os.path.dirname(single)
+            multi = (get("multi_dir") or os.path.join(base, WATCH_SUBDIRS["multi"])).rstrip("/")
+            work = (get("temp_dir") or os.path.join(single, ".scanflow-work")).rstrip("/")
+            failed = _sub(base, get("failed") or WATCH_SUBDIRS["failed"])
+        else:
+            single = None
+        if not (single and output):
+            print(f"Warning: Incomplete watch config [{section}] (needs input and output), skipping",
+                  file=sys.stderr)
+            continue
+        watches.append({
+            "name": name,
+            "input": base,
+            "single_dir": single,
+            "multi_dir": multi,
+            "output_dir": output.rstrip("/"),
+            "work_dir": work,
+            "failed_dir": failed,
+        })
     return watches
 
 

@@ -85,11 +85,11 @@ priority = 20
 # target = /documents
 
 [watch:user1]
-single_dir = /scans/user1/single
-multi_dir = /scans/user1/multi
-output_dir = /scans/user1/output
-# temp_dir = /scans/user1/temp     # optional work dir, see "Output and work directory"
+input  = /scans/user1          # scanner writes to single/ and multi/ in here
+output = /scans/user1/output   # finished PDFs, e.g. a Google Drive synced folder
 ```
+
+See "Folders" below for what scanflow creates inside `input`.
 
 Config file is searched in order:
 1. `/etc/scanflow.conf`
@@ -194,26 +194,51 @@ Options:
 
 ## How It Works
 
+### Folders
+
+Each `[watch:name]` section needs only `input` and `output`:
+
+```
+input/                 the folder your scanner writes to
+├── single/            one-sided scans, each PDF is processed on its own
+├── multi/             duplex in two passes: odd pages first, then even pages in reverse
+├── .work/             created by scanflow: OCR and renaming happen here (hidden, not watched)
+└── failed/            created by scanflow: everything that could not be processed
+output/                finished, OCR'd and renamed PDFs (only ever complete files)
+```
+
+`output` can be a folder that rclone, rclone bisync or Insync keeps in sync with Google Drive: scans are then on all your devices right away. Only the finished file is moved there, so a half-written file or the temporary `YYYYMMDD-HHMMSS.pdf` name never shows up.
+
+The subfolder names can be changed with `single`, `multi`, `work` and `failed` (relative to `input` or absolute). Older configs using `single_dir`, `multi_dir`, `output_dir` and `temp_dir` keep working.
+
 ### Watcher workflow
 
 **Single-page:**
-1. PDF arrives in `single_dir`
-2. OCR is applied in the work directory, output saved as `YYYYMMDD-HHMMSS.pdf`
-3. If AI rename is enabled, the file is renamed based on its content
-4. The finished file is moved to `output_dir`
+1. PDF arrives in `single/`
+2. OCR is applied in `.work/`, output saved as `YYYYMMDD-HHMMSS.pdf`
+3. If AI rename is enabled, the file is renamed based on its content (on failure it keeps the timestamp name)
+4. The finished file is moved to `output`
 
 **Duplex:**
-1. Two PDFs arrive in `multi_dir` (odd pages first, then even pages in reverse order)
+1. Two PDFs arrive in `multi/` (odd pages first, then even pages in reverse order)
 2. Even pages are reversed, then interleaved with odd pages
-3. OCR is applied to the combined document in the work directory
+3. OCR is applied to the combined document in `.work/`
 4. If AI rename is enabled, the file is renamed based on its content
-5. The finished file is moved to `output_dir`
+5. The finished file is moved to `output`
 
-### Output and work directory
+### When something goes wrong
 
-`output_dir` is where finished PDFs end up, and it can be a folder that rclone, rclone bisync or Insync keeps in sync with Google Drive: scans are then on all your devices right away. OCR and renaming happen in a separate work directory, `temp_dir` if set, otherwise a hidden `.scanflow-work` folder inside `single_dir` (subfolders are not watched). Only the finished file is moved to `output_dir`, so a half-written file or the temporary `YYYYMMDD-HHMMSS.pdf` name never shows up there.
+scanflow never deletes a scan. Whatever cannot be processed is moved to `failed/` and the reason is logged:
 
-If the work directory is on the same filesystem as `output_dir`, the move is a single rename. Otherwise the file is copied to a hidden temporary name in `output_dir` and renamed into place. A name clash gets `-2`, `-3`, … appended. If the move fails, the PDF stays in the work directory and the error is logged.
+- empty files (e.g. an aborted scan)
+- OCR or duplex combining errors
+- a duplex half that waited more than 5 minutes for its partner
+- files left in `.work/` by an interrupted run (moved at the next start)
+- a failed move to `output`
+
+If `.work/` is on the same filesystem as `output`, the final move is a single rename. Otherwise the file is copied to a hidden temporary name in `output` and renamed into place. A name clash gets `-2`, `-3`, … appended.
+
+The `rename` and `sort` commands never descend into `_failed/`, `_skipped/`, `failed/` or work folders when run recursively.
 
 ### OCR on demand
 

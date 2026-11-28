@@ -40,18 +40,29 @@ api_key = sk-...
 # Number of parent category suggestions (default: 5)
 # max_parent_suggestions = 5
 
-# One [watch:name] section per directory set to monitor
+# One [watch:name] section per user / scanner profile.
+# Only two settings are needed:
+#   input  = the folder your scanner writes to. scanflow expects two subfolders there:
+#            single/  one-sided scans (each PDF is processed on its own)
+#            multi/   duplex in two passes: first the odd pages, then the even pages in reverse
+#   output = where finished, OCR'd and renamed PDFs go, e.g. a folder that rclone or Insync
+#            syncs to Google Drive. Files only appear there complete.
+# scanflow creates two more folders inside input by itself:
+#   .work/   hidden working area for OCR and renaming
+#   failed/  anything that could not be processed (empty files, OCR errors, a duplex
+#            half without its partner). Nothing is ever deleted; check the log for the reason.
 [watch:user1]
-single_dir = /scans/user1/single
-multi_dir = /scans/user1/multi
-output_dir = /scans/user1/output
-# output_dir is where finished PDFs end up, e.g. a folder that rclone or Insync
-# syncs to Google Drive. They only appear there complete (after OCR and rename).
-# Optional work dir for OCR and rename (default: <single_dir>/.scanflow-work).
-# On the same filesystem as output_dir, the final move is a single rename.
-# temp_dir = /scans/user1/temp
+input  = /scans/user1
+output = /scans/user1/output
+
+# Optional overrides (relative to input, or absolute paths):
+# single = single
+# multi  = multi
+# work   = .work
+# failed = failed
 
 # [watch:user2]
-# single_dir = /scans/user2/single
-# multi_dir = /scans/user2/multi
-# output_dir = /scans/user2/output
+# input  = /scans/user2
+# output = /drive/user2/inbox
+
+# Older configs with single_dir / multi_dir / output_dir / temp_dir keep working.

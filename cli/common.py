@@ -12,14 +12,15 @@ C_RED = "\033[31m"
 C_RESET = "\033[0m"
 
 
-ALWAYS_EXCLUDE = {"_failed"}
+# Never descend into scanflow's own holding folders (avoids _skipped/_skipped/_failed nesting)
+ALWAYS_EXCLUDE = {"_failed", "_skipped", "failed", ".work", ".scanflow-work"}
 
 
 def collect_pdfs(path, recursive, exclude_dirs=None):
     """Collect PDF files from a path (file or directory).
 
     exclude_dirs: set of directory names to skip during recursive walk.
-    _failed/ is always excluded.
+    _failed/, _skipped/, failed/ and work folders are always excluded.
     """
     skip = ALWAYS_EXCLUDE | (exclude_dirs or set())
     if not os.path.isdir(path):
