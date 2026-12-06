@@ -12,8 +12,18 @@ from config import load_config, get_watch_sections, check_dependencies, has_rena
 from modules.ocr import ocr_file
 from modules.multipage import reverse_pdf, interleave_pdfs
 from modules.rename import rename_pdf, resolve_target
+from modules import notify
 
 MULTI_TIMEOUT = 300  # 5 minutes
+
+# Scanners often write a PDF in several bursts over SMB (open, write, close, reopen, append), so a
+# close_write event does not mean the file is finished. Every event is answered with one look at the
+# file: a PDF with its trailer is processed at once, anything else is left alone until the scanner's
+# next close_write. Nothing waits in a loop. A slow sweep catches what events cannot.
+SWEEP_INTERVAL = 60        # seconds between sweeps
+INCOMPLETE_TIMEOUT = 600   # an unfinished PDF untouched for this long goes to failed/
+MISSED_AFTER = 60          # a finished PDF still lying around after this long is processed by the sweep
+SWEEP_MAX_AGE = 86400      # the sweep never touches files older than this: old leftovers are not its business
 
 # --- Logging helpers ---
 
@@ -45,10 +55,24 @@ def move_to_failed(path, failed_dir, reason, watcher_name):
         target = resolve_target(failed_dir, stem) if ext.lower() == ".pdf" else os.path.join(failed_dir, os.path.basename(path))
         shutil.move(path, target)
         log_err(f"{reason} -> moved to {target}", watcher_name)
+        notify.send(f"scanflow: scan failed ({watcher_name})", f"{reason}\nFile kept in {target}")
         return target
     except Exception as e:
         log_err(f"{reason}; could not move {path} to {failed_dir}: {e}", watcher_name)
+        notify.send(f"scanflow: scan failed ({watcher_name})", f"{reason}\nCould not move {path} to {failed_dir}: {e}")
         return path
+
+
+def pdf_is_complete(path):
+    """A finished PDF ends with its trailer: 'startxref' followed by '%%EOF' close to the end of the file."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 2048))
+            tail = f.read()
+    except OSError:
+        return False
+    return b"startxref" in tail and b"%%EOF" in tail
 
 
 def deliver(pdf_path, output_dir, failed_dir, watcher_name):
@@ -182,7 +206,19 @@ def recover_work_dir(w, watcher_name):
             move_to_failed(f, w["failed_dir"], f"Left over from an interrupted run: {os.path.basename(f)}", watcher_name)
 
 
-def watch_single(w, config, do_rename, watcher_name):
+def handle_single(filepath, w, config, do_rename, lock, watcher_name):
+    """Process a one-sided scan if it is a finished PDF; otherwise leave it for the next event."""
+    with lock:
+        if not os.path.exists(filepath):
+            return  # already processed: a scan written in bursts raises several events
+        if not pdf_is_complete(filepath):
+            log(f"{os.path.basename(filepath)} is not a complete PDF yet ({os.path.getsize(filepath)} bytes), "
+                "waiting for the scanner", watcher_name)
+            return
+        process_single(filepath, w, config, do_rename, watcher_name)
+
+
+def watch_single(w, config, do_rename, lock, watcher_name):
     """Watch the single folder for one-sided scans using inotifywait."""
     watch_dir = w["single_dir"]
     log(f"Watching: {watch_dir}", watcher_name)
@@ -196,10 +232,7 @@ def watch_single(w, config, do_rename, watcher_name):
         filename = line.strip()
         if not filename.lower().endswith(".pdf"):
             continue
-        time.sleep(1)
-        filepath = os.path.join(watch_dir, filename)
-        if os.path.exists(filepath):
-            process_single(filepath, w, config, do_rename, watcher_name)
+        handle_single(os.path.join(watch_dir, filename), w, config, do_rename, lock, watcher_name)
     stderr = proc.stderr.read()
     raise RuntimeError(f"inotifywait exited: {stderr.strip()}")
 
@@ -208,7 +241,8 @@ def try_process_multi(w, config, do_rename, lock, watcher_name):
     """Try to pair and process PDFs from the multi folder (thread-safe)."""
     with lock:
         pdfs = sorted(glob.glob(os.path.join(w["multi_dir"], "*.pdf")), key=os.path.getmtime)
-        if len(pdfs) >= 2 and os.path.exists(pdfs[0]) and os.path.exists(pdfs[1]):
+        # Both halves must be finished PDFs; if one is not, its next close_write brings us back here
+        if len(pdfs) >= 2 and pdf_is_complete(pdfs[0]) and pdf_is_complete(pdfs[1]):
             process_multi(pdfs[0], pdfs[1], w, config, do_rename, watcher_name)
 
 
@@ -226,23 +260,56 @@ def watch_multi(w, config, do_rename, lock, watcher_name):
         filename = line.strip()
         if not filename.lower().endswith(".pdf"):
             continue
-        time.sleep(1)
         try_process_multi(w, config, do_rename, lock, watcher_name)
     stderr = proc.stderr.read()
     raise RuntimeError(f"inotifywait exited: {stderr.strip()}")
 
 
-def watch_orphans(w, timeout, lock, watcher_name):
-    """A lone half of a duplex scan that waited longer than timeout goes to failed (it is not deleted)."""
+def sweep_once(w, config, do_rename, do_multipage, lock, watcher_name, now=None):
+    """One sweep over a watch set: what the events could not settle.
+
+    - An unfinished PDF that nobody wrote to for INCOMPLETE_TIMEOUT goes to failed (the scan was aborted).
+    - A finished PDF still lying in single/ after MISSED_AFTER is processed (event missed, or the file
+      was already there when scanflow started). Same for a finished pair in multi/.
+    - A lone duplex half older than MULTI_TIMEOUT goes to failed (it is not deleted).
+
+    Files older than SWEEP_MAX_AGE are ignored: whatever has been lying in a scan folder for days was
+    put or left there by someone, and a restart of scanflow must not start moving it around.
+    """
+    now = now or time.time()
+    age = lambda f: now - os.path.getmtime(f)
+    recent = lambda folder: sorted((f for f in glob.glob(os.path.join(folder, "*.pdf")) if age(f) < SWEEP_MAX_AGE),
+                                   key=os.path.getmtime)
+    with lock:
+        for f in recent(w["single_dir"]):
+            if pdf_is_complete(f):
+                if age(f) >= MISSED_AFTER:
+                    process_single(f, w, config, do_rename, watcher_name)
+            elif age(f) >= INCOMPLETE_TIMEOUT:
+                move_to_failed(f, w["failed_dir"],
+                               f"Incomplete PDF {os.path.basename(f)}: no PDF trailer and no write for {int(age(f))}s",
+                               watcher_name)
+        if not do_multipage:
+            return
+        for f in recent(w["multi_dir"]):
+            if not pdf_is_complete(f) and age(f) >= INCOMPLETE_TIMEOUT:
+                move_to_failed(f, w["failed_dir"],
+                               f"Incomplete PDF {os.path.basename(f)}: no PDF trailer and no write for {int(age(f))}s",
+                               watcher_name)
+        pdfs = recent(w["multi_dir"])
+        if len(pdfs) == 1 and age(pdfs[0]) >= MULTI_TIMEOUT:
+            move_to_failed(pdfs[0], w["failed_dir"],
+                           f"No second half after {int(age(pdfs[0]))}s for {os.path.basename(pdfs[0])}", watcher_name)
+        elif (len(pdfs) >= 2 and pdf_is_complete(pdfs[0]) and pdf_is_complete(pdfs[1])
+              and age(pdfs[1]) >= MISSED_AFTER):
+            process_multi(pdfs[0], pdfs[1], w, config, do_rename, watcher_name)
+
+
+def watch_sweep(w, config, do_rename, do_multipage, lock, watcher_name):
+    """Run sweep_once every SWEEP_INTERVAL seconds."""
     while True:
-        time.sleep(60)
-        with lock:
-            pdfs = glob.glob(os.path.join(w["multi_dir"], "*.pdf"))
-            if len(pdfs) == 1 and os.path.exists(pdfs[0]):
-                age = time.time() - os.path.getmtime(pdfs[0])
-                if age >= timeout:
-                    move_to_failed(pdfs[0], w["failed_dir"],
-                                   f"No second half after {int(age)}s for {os.path.basename(pdfs[0])}", watcher_name)
+        time.sleep(SWEEP_INTERVAL)
+        sweep_once(w, config, do_rename, do_multipage, lock, watcher_name)
 
 
 # --- Startup ---
@@ -270,21 +337,28 @@ def start_watchers(watches, config, steps):
         log(f"[{name}] failed = {w['failed_dir']}")
         log(f"[{name}] output = {w['output_dir']}")
         recover_work_dir(w, name)
+        old = [f for d in (w["single_dir"], w["multi_dir"]) for f in glob.glob(os.path.join(d, "*.pdf"))
+               if time.time() - os.path.getmtime(f) >= SWEEP_MAX_AGE]
+        if old:
+            log(f"[{name}] {len(old)} PDF(s) older than {SWEEP_MAX_AGE // 3600}h in single/multi are left untouched")
 
-        t1 = threading.Thread(target=watch_single, args=(w, config, do_rename, f"{name}/single"),
+        # One lock per watch set: an event handler and the sweep never work on the same file at once
+        lock = threading.Lock()
+        t1 = threading.Thread(target=watch_single, args=(w, config, do_rename, lock, f"{name}/single"),
                               name=f"{name}-single", daemon=True)
         t1.start()
         threads.append(t1)
 
         if do_multipage:
-            lock = threading.Lock()
             t2 = threading.Thread(target=watch_multi, args=(w, config, do_rename, lock, f"{name}/multi"),
                                   name=f"{name}-multi", daemon=True)
-            t3 = threading.Thread(target=watch_orphans, args=(w, MULTI_TIMEOUT, lock, f"{name}/orphan"),
-                                  name=f"{name}-orphans", daemon=True)
             t2.start()
-            t3.start()
-            threads.extend([t2, t3])
+            threads.append(t2)
+
+        t3 = threading.Thread(target=watch_sweep, args=(w, config, do_rename, do_multipage, lock, f"{name}/sweep"),
+                              name=f"{name}-sweep", daemon=True)
+        t3.start()
+        threads.append(t3)
 
     return threads
 
@@ -331,6 +405,7 @@ def main(args):
         sys.exit(1)
 
     log(f"Steps: {', '.join(sorted(steps))}")
+    log("Notifications: " + ("ntfy" if notify.configure(config) else "off (no [notify] section)"))
     log(f"Directory sets: {len(watches)}")
     print()
 

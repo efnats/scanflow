@@ -31,6 +31,11 @@ api_key = sk-...
 # model = qwen3:14b
 # priority = 20
 
+# Optional: push a notification via ntfy whenever a scan ends up in failed/.
+# [notify]
+# ntfy_url = https://ntfy.example.org/scanflow
+# ntfy_token = tk_...          (only if the topic needs authentication)
+
 # One [watch:name] section per user / scanner profile.
 # Only two settings are needed:
 #   input  = the folder your scanner writes to. scanflow expects two subfolders there:
@@ -42,6 +47,8 @@ api_key = sk-...
 #   .work/   hidden working area for OCR and renaming
 #   failed/  anything that could not be processed (empty files, OCR errors, a duplex
 #            half without its partner). Nothing is ever deleted; check the log for the reason.
+# scanflow only touches a PDF once it is finished (it has its PDF trailer), so scanners that write
+# in several bursts are fine. An unfinished PDF nobody wrote to for 10 minutes goes to failed/.
 [watch:user1]
 input  = /scans/user1
 output = /scans/user1/output
